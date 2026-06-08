@@ -1,0 +1,77 @@
+
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    /**
+     * HELPER FUNCTIONS
+     */
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function getUserData() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    function isAdmin() {
+      return isSignedIn() && getUserData().role == 'admin';
+    }
+
+    function isFinancialUpdate() {
+      return request.resource.data.diff(resource.data).affectedKeys().hasAny([
+        'walletBalance', 
+        'totalDeposits', 
+        'totalSpending', 
+        'platformProfit', 
+        'referralEarnings'
+      ]);
+    }
+
+    /**
+     * USER PROFILES
+     */
+    match /users/{userId} {
+      allow get: if isOwner(userId) || isAdmin();
+      allow list: if isAdmin();
+      allow create: if isOwner(userId) 
+        && request.resource.data.role == 'member'
+        && request.resource.data.walletBalance == 0;
+      allow update: if isAdmin() || (
+        isOwner(userId) && !isFinancialUpdate()
+      );
+
+      match /transactions/{txId} {
+        allow read: if isOwner(userId) || isAdmin();
+        allow create, update, delete: if false;
+      }
+    }
+
+    /**
+     * WITHDRAWAL REQUESTS
+     */
+    match /withdrawals/{requestId} {
+      // Users can see their own requests
+      allow read: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin());
+      
+      // Only system-level creations/updates via Admin SDK are allowed to be safe
+      // But we allow list for admin
+      allow list: if isAdmin();
+      
+      // Client-side can only read; mutations are handled via server actions
+      allow create, update, delete: if false;
+    }
+
+    /**
+     * GLOBAL AUDIT LOGS
+     */
+    match /vtu_logs/{logId} {
+      allow read, write: if isAdmin();
+    }
+  }
+}
